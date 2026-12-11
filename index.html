@@ -394,7 +394,7 @@ function stat(){const VW=1280,VH=720,x0=84,y0=44,w=VW-x0-20,h=VH-y0-48,c=documen
 function frame(g,S,t){const D=buf.duration;g.drawImage(S.c,0,0);let u=t/D;if(P.rev)u=1-u;const x=S.x0+S.w*u;
  g.fillStyle='#fad400';g.fillRect(x-1,S.y0,2,S.h);g.beginPath();g.moveTo(x-7,S.y0);g.lineTo(x+7,S.y0);g.lineTo(x,S.y0+9);g.fill();
  g.font='16px W95FA, DotGothic16, monospace';g.fillStyle='#fff';g.textAlign='right';g.textBaseline='top';g.fillText(t.toFixed(2)+' / '+D.toFixed(2)+' s',1260,12)}
-async function mp4(){const R=window.MediaRecorder;const type=R&&['video/mp4;codecs=avc1.42E01E,mp4a.40.2','video/mp4;codecs=avc1,opus','video/mp4','video/webm;codecs=vp9,opus','video/webm'].find(t=>R.isTypeSupported(t));
+async function mp4rec(){const R=window.MediaRecorder;const type=R&&['video/mp4;codecs=avc1.42E01E,mp4a.40.2','video/mp4;codecs=avc1,opus','video/mp4','video/webm;codecs=vp9,opus','video/webm'].find(t=>R.isTypeSupported(t));
  if(!type)throw new Error('rec');
  try{await document.fonts.load('16px W95FA')}catch(e){}
  const a=ctx();await a.resume();const S=stat(),c=document.createElement('canvas');c.width=1280;c.height=720;const g=c.getContext('2d');frame(g,S,0);
@@ -404,7 +404,44 @@ async function mp4(){const R=window.MediaRecorder;const type=R&&['video/mp4;code
  rec.start(250);const T0=a.currentTime+0.15;s.start(T0);const D=buf.duration;
  await new Promise(done=>{const f=()=>{const t=Math.max(0,a.currentTime-T0);frame(g,S,Math.min(t,D));prog(Math.min(1,t/D));$('msg').textContent='MP4書き出し中 '+Math.round(Math.min(1,t/D)*100)+'%';if(t<D+0.2)requestAnimationFrame(f);else done()};f()});
  rec.stop();await fin;vs.getTracks().forEach(t=>t.stop());
- const isMp4=type.startsWith('video/mp4');return {blob:new Blob(ch,{type:isMp4?'video/mp4':'video/webm'}),ext:isMp4?'mp4':'webm'}}
+ const isMp4=type.startsWith('video/mp4');let blob=new Blob(ch,{type:isMp4?'video/mp4':'video/webm'});if(isMp4)blob=await fixDur(blob,D);return {blob,ext:isMp4?'mp4':'webm'}}
+/* MediaRecorderのMP4は長さ情報が0になるので、mvhdとmehdに長さを書き込む */
+async function fixDur(blob,D){const b=new Uint8Array(await blob.arrayBuffer()),v=new DataView(b.buffer),tag=p=>String.fromCharCode(b[p+4],b[p+5],b[p+6],b[p+7]);
+ let o=0,moov=-1;while(o+8<=b.length){const s=v.getUint32(o);if(tag(o)==='moov'){moov=o;break}if(s<8)return blob;o+=s}
+ if(moov<0)return blob;const ms=v.getUint32(moov);let p=moov+8,ts=1000,mvex=-1;
+ while(p+8<=moov+ms){const s=v.getUint32(p),t=tag(p);if(s<8)break;
+  if(t==='mvhd'){if(b[p+8]===0){ts=v.getUint32(p+20);v.setUint32(p+24,Math.round(D*ts))}else{ts=v.getUint32(p+28);v.setUint32(p+32,0);v.setUint32(p+36,Math.round(D*ts))}}
+  if(t==='mvex')mvex=p;p+=s}
+ if(mvex<0)return new Blob([b],{type:blob.type});
+ let q=mvex+8;while(q<mvex+v.getUint32(mvex)){if(tag(q)==='mehd'){if(b[q+8]===0)v.setUint32(q+12,Math.round(D*ts));return new Blob([b],{type:blob.type})}q+=v.getUint32(q)}
+ const out=new Uint8Array(b.length+16),ov=new DataView(out.buffer);out.set(b.subarray(0,mvex+8));
+ ov.setUint32(mvex+8,16);out.set([109,101,104,100],mvex+12);ov.setUint32(mvex+16,0);ov.setUint32(mvex+20,Math.round(D*ts));
+ out.set(b.subarray(mvex+8),mvex+24);ov.setUint32(moov,ms+16);ov.setUint32(mvex,v.getUint32(mvex)+16);
+ return new Blob([out],{type:blob.type})}
+let muxP=null;
+const loadMux=()=>muxP||(muxP=new Promise((ok,ng)=>{const s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/mp4-muxer@5.2.2/build/mp4-muxer.js';s.onload=()=>window.Mp4Muxer?ok(window.Mp4Muxer):ng();s.onerror=()=>{muxP=null;ng()};document.head.appendChild(s)}));
+/* WebCodecsで1フレームずつ書き出す（実時間を待たない） */
+async function mp4wc(){
+ if(!window.VideoEncoder||!window.AudioEncoder||!window.AudioData)throw new Error('nowc');
+ const fps=30,VW=1280,VH=720,sr=outSr,nc=outs.length,D=buf.duration;
+ const vc={codec:'avc1.4d0028',width:VW,height:VH,bitrate:6e6,framerate:fps},ac={codec:'mp4a.40.2',sampleRate:sr,numberOfChannels:nc,bitrate:192000};
+ if(!(await VideoEncoder.isConfigSupported(vc)).supported||!(await AudioEncoder.isConfigSupported(ac)).supported)throw new Error('nowc');
+ const M=await loadMux();try{await document.fonts.load('16px W95FA')}catch(e){}
+ const tg=new M.ArrayBufferTarget(),mux=new M.Muxer({target:tg,video:{codec:'avc',width:VW,height:VH,frameRate:fps},audio:{codec:'aac',sampleRate:sr,numberOfChannels:nc},fastStart:'in-memory',firstTimestampBehavior:'offset'});
+ let err=null;
+ const ve=new VideoEncoder({output:(c,m)=>mux.addVideoChunk(c,m),error:e=>{err=e}});ve.configure(vc);
+ const ae=new AudioEncoder({output:(c,m)=>mux.addAudioChunk(c,m),error:e=>{err=e}});ae.configure(ac);
+ const len=outs[0].length,CH=4096;
+ for(let o=0;o<len;o+=CH){const n=Math.min(CH,len-o),d=new Float32Array(n*nc);for(let k=0;k<nc;k++)d.set(outs[k].subarray(o,o+n),k*n);
+  const ad=new AudioData({format:'f32-planar',sampleRate:sr,numberOfFrames:n,numberOfChannels:nc,timestamp:Math.round(o*1e6/sr),data:d});ae.encode(ad);ad.close()}
+ const S=stat(),c=document.createElement('canvas');c.width=VW;c.height=VH;const g=c.getContext('2d'),N=Math.max(1,Math.round(D*fps));
+ for(let i=0;i<N;i++){if(err)throw err;frame(g,S,Math.min(i/fps,D));
+  const vf=new VideoFrame(c,{timestamp:Math.round(i*1e6/fps),duration:Math.round(1e6/fps)});ve.encode(vf,{keyFrame:i%60===0});vf.close();
+  if(i%10===0){prog(i/N);$('msg').textContent='MP4書き出し中 '+Math.round(i/N*100)+'%';await new Promise(r=>setTimeout(r,0))}
+  while(ve.encodeQueueSize>10)await new Promise(r=>setTimeout(r,5))}
+ await ve.flush();await ae.flush();if(err)throw err;mux.finalize();prog(1);
+ return {blob:new Blob([tg.buffer],{type:'video/mp4'}),ext:'mp4'}}
+async function mp4(){try{return await mp4wc()}catch(e){return await mp4rec()}}
 let dls=null;
 const localDl={save:async({filename,data})=>{const u=URL.createObjectURL(data instanceof Blob?data:new Blob([data])),a=document.createElement('a');a.href=u;a.download=filename;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),30000)}};
 try{if(window.claude?.use)window.claude.use('downloads').then(d=>{dls=d;$('dl').disabled=!d||!outs}).catch(()=>{});else dls=localDl}catch(e){dls=localDl}
